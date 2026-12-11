@@ -1,0 +1,50 @@
+name: Oracle free instance retry
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  actions: write
+
+concurrency:
+  group: oracle-free
+  cancel-in-progress: false
+
+jobs:
+  attempt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: Try to create the instance
+        id: launch
+        env:
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$OCI_PRIVATE_KEY" > "$RUNNER_TEMP/oci.pem"
+          OCI_KEY_FILE="$RUNNER_TEMP/oci.pem" python launch.py
+          rm -f "$RUNNER_TEMP/oci.pem"
+      - name: Announce success and stop retrying
+        if: steps.launch.outputs.result == 'CREATED'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "Instance created" \
+            --body "Your Oracle Always Free instance (2 OCPU, 12 GB RAM) has been created in Hyderabad. Find its public IP in the Oracle console under Compute > Instances, then delete the API key you used for this."
+          gh workflow disable oracle-free.yml --repo "$GITHUB_REPOSITORY"
+      - name: Fail loudly on a real error
+        if: steps.launch.outputs.result == 'FATAL' || steps.launch.outputs.result == 'NETWORK_BLOCKED'
+        run: exit 1
